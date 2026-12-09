@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 
-from fastapi_users import models
+from fastapi_users import exceptions, models
 from fastapi_users.authentication import AuthenticationBackend, Authenticator, Strategy
 from fastapi_users.manager import BaseUserManager, UserManagerDependency
 from fastapi_users.openapi import OpenAPIResponseType
@@ -54,7 +54,25 @@ def get_auth_router(
     ):
         user = await user_manager.authenticate(credentials)
 
-        if user is None or not user.is_active:
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=ErrorCode.LOGIN_BAD_CREDENTIALS,
+            )
+
+        # `authenticate` commits a password-hash upgrade when the stored hash is
+        # outdated, and that commit releases the row lock. Re-read the user right
+        # before issuing the token so an account deactivated or revoked in that
+        # window does not get a session.
+        try:
+            user = await user_manager.get(user.id)
+        except exceptions.UserNotExists:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=ErrorCode.LOGIN_BAD_CREDENTIALS,
+            ) from None
+
+        if not user.is_active:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=ErrorCode.LOGIN_BAD_CREDENTIALS,

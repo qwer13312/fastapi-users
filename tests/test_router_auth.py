@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import AsyncGenerator
 from typing import Any, cast
 
@@ -5,6 +6,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, status
+from pytest_mock import MockerFixture
 
 from fastapi_users.authentication import Authenticator
 from fastapi_users.router import ErrorCode, get_auth_router
@@ -182,6 +184,34 @@ class TestLogin:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         data = cast(dict[str, Any], response.json())
         assert data["detail"] == ErrorCode.LOGIN_BAD_CREDENTIALS
+        assert user_manager.on_after_login.called is False
+
+    async def test_deactivated_between_authentication_and_token_issuance(
+        self,
+        path,
+        test_app_client: tuple[httpx.AsyncClient, bool],
+        user_manager,
+        mock_user_db,
+        user: UserModel,
+        mocker: MockerFixture,
+    ):
+        client, _ = test_app_client
+        stale_user = dataclasses.replace(user)
+
+        async def authenticate_then_deactivate(credentials):
+            # `authenticate` commits the password-hash upgrade, which releases the
+            # row lock. Simulate an admin deactivating the account in that window.
+            await mock_user_db.update(user, {"is_active": False})
+            return stale_user
+
+        mocker.patch.object(user_manager, "authenticate", authenticate_then_deactivate)
+
+        data = {"username": "king.arthur@camelot.bt", "password": "guinevere"}
+        response = await client.post(path, data=data)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        response_data = cast(dict[str, Any], response.json())
+        assert response_data["detail"] == ErrorCode.LOGIN_BAD_CREDENTIALS
         assert user_manager.on_after_login.called is False
 
 
